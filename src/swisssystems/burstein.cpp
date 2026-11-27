@@ -17,53 +17,13 @@
 
 #include "burstein.h"
 #include "common.h"
+#include "dutch.h"
 
 #ifndef OMIT_BURSTEIN
 namespace swisssystems
 {
   namespace burstein
   {
-    void BursteinInfo::updateAccelerations(
-      tournament::Tournament &tournament,
-      const tournament::round_index round_index
-    ) const
-    {
-      if (round_index < 2)
-      {
-        tournament::player_index rankBound{ };
-        for (
-          const tournament::player_index player_index : tournament.playersByRank
-        )
-        {
-          const tournament::Player &player = tournament.players[player_index];
-          if (!player.matches.size() || player.matches[0].participatedInPairing)
-          {
-            ++rankBound;
-          }
-        }
-
-        if (rankBound > 1u)
-        {
-          for (
-            const tournament::player_index player_index
-              : tournament.playersByRank)
-          {
-            tournament::Player &player = tournament.players[player_index];
-            player.accelerations.push_back(tournament.pointsForWin);
-            if (
-              !player.matches.size() || player.matches[0].participatedInPairing)
-            {
-              rankBound -= 2;
-              if (rankBound <= 1u)
-              {
-                break;
-              }
-            }
-          }
-        }
-      }
-    }
-
     namespace
     {
       using namespace detail;
@@ -83,430 +43,165 @@ namespace swisssystems
       static_assert(pointsProductSize / 2u >= adjustedScoreSize, "Overflow");
 
       /**
-       * A type big enough to hold a player's adjusted score, where unplayed
-       * games are replaced with draws.
+       * A type big enough to hold a player's score as seen by the opponents
+       * (C.04.4.2 1.7.2).
        */
       typedef utility::uinttypes::uint_least<adjustedScoreSize> adjusted_score;
       /**
-       * A type big enough to hold the product of a player's score and the sum
-       * of his opponents' adjusted scores.
+       * A type big enough to hold the Buchholz and Sonneborn-Berger sums.
        */
       typedef utility::uinttypes::uint_least<pointsProductSize> points_product;
 
       /**
-       * Get the adjusted score for a game: an unplayed game counts as a draw.
+       * @throws tournament::BuildLimitExceededException always.
        */
-      tournament::points getAdjustedPoints(
-        const tournament::Player &player,
-        const tournament::Match &match,
+      [[noreturn]] void throwLimitExceeded(
         const tournament::Tournament &tournament)
       {
-        return
-          match.gameWasPlayed
-            ? tournament.getPoints(player, match)
-            : tournament.pointsForDraw;
+        throw tournament::BuildLimitExceededException(
+          "This build supports at most "
+            + (tournament.playedRounds > tournament::maxRounds
+                ? utility::uintstringconversion::toString(tournament::maxRounds)
+                    + " rounds."
+                : utility::uintstringconversion
+                      ::toString(tournament::maxPoints, 1)
+                    + " points per match."));
       }
 
       /**
-       * Get the virtual score of the opponent in a non-played game.
+       * Return the current score of the player as seen by the opponents
+       * (C.04.4.2 1.7): the points of the played rounds, without virtual
+       * points from an acceleration, where each zero-point bye of the series
+       * of zero-point byes that reaches the current round counts as a draw.
+       *
+       * @throws tournament::BuildLimitExceededException if the score does not
+       * fit into the build's types.
        */
-      tournament::points getVirtualOpponentScore(
+      adjusted_score getOpponentScore(
         const tournament::Player &player,
-        const tournament::Match &match,
         const tournament::Tournament &tournament)
-      {
-        return
-          match.matchScore == tournament::MATCH_SCORE_LOSS
-                ? tournament.pointsForWin
-            : match.matchScore == tournament::MATCH_SCORE_DRAW
-                ? tournament.pointsForDraw
-            : match.opponent == player.id
-                  && match.participatedInPairing
-                  && tournament.pointsForPairingAllocatedBye
-                      < tournament.pointsForWin
-                ? tournament.pointsForPairingAllocatedBye
-                      < tournament.pointsForDraw
-                    ? tournament.pointsForWin
-                    : tournament.pointsForDraw
-            : tournament.pointsForForfeitLoss;
-      }
-
-      points_product calculateSonnebornBerger(
-        const tournament::Player &player,
-        const tournament::Tournament &tournament,
-        const std::vector<adjusted_score> &adjustedScores)
       {
         if (!player.isValid)
         {
           return 0;
         }
-        points_product result{ };
-        const adjusted_score futureVirtualPoints =
-          adjusted_score(tournament.playedRounds - 1u)
-            * tournament.pointsForDraw;
-        adjusted_score virtualPoints =
-          futureVirtualPoints + player.acceleration(tournament);
-        if (
-          virtualPoints < futureVirtualPoints
-            || (tournament.playedRounds > 1u
-                  && futureVirtualPoints / (tournament.playedRounds - 1u)
-                      < tournament.pointsForDraw))
-        {
-          assert(
-            tournament.playedRounds > tournament::maxRounds
-              || tournament.pointsForDraw > tournament::maxPoints);
-          throw tournament::BuildLimitExceededException(
-            "This build supports at most "
-              + (tournament.playedRounds > tournament::maxRounds
-                  ? utility::uintstringconversion
-                        ::toString(tournament::maxRounds)
-                      + " rounds."
-                  : utility::uintstringconversion
-                        ::toString(tournament::maxPoints, 1)
-                      + " points per draw."));
-        }
-
+        adjusted_score result{ };
         tournament::round_index roundIndex{ };
+        tournament::round_index byeSeries{ };
         for (const tournament::Match &match : player.matches)
         {
-          if (roundIndex >= tournament.playedRounds)
+          if (roundIndex++ >= tournament.playedRounds)
           {
             break;
           }
-          if (match.gameWasPlayed)
+          const tournament::points points = tournament.getPoints(player, match);
+          result += points;
+          if (result < points)
           {
-            const points_product addend =
-              points_product{ adjustedScores[match.opponent] }
-                * tournament.getPoints(player, match);
-            result += addend;
-            if (
-              result < addend
-                || (adjustedScores[match.opponent]
-                      && addend / adjustedScores[match.opponent]
-                          < tournament.getPoints(player, match)))
-            {
-              assert(
-                tournament.playedRounds > tournament::maxRounds
-                  || tournament.pointsForWin > tournament::maxPoints
-                  || tournament.pointsForDraw > tournament::maxPoints
-                  || tournament.pointsForLoss > tournament::maxPoints
-                  || tournament.pointsForForfeitLoss > tournament::maxPoints
-                  || tournament.pointsForZeroPointBye > tournament::maxPoints
-                  || tournament.pointsForPairingAllocatedBye
-                      > tournament::maxPoints);
-              throw tournament::BuildLimitExceededException(
-                "This build supports at most "
-                  + (tournament.playedRounds > tournament::maxRounds
-                      ? utility::uintstringconversion
-                            ::toString(tournament::maxRounds)
-                          + " rounds."
-                      : utility::uintstringconversion
-                            ::toString(tournament::maxPoints, 1)
-                          + "points per match."));
-            }
+            throwLimitExceeded(tournament);
+          }
+          if (
+            !match.gameWasPlayed
+              && !match.participatedInPairing
+              && match.matchScore == tournament::MATCH_SCORE_LOSS)
+          {
+            ++byeSeries;
           }
           else
           {
-            const adjusted_score virtualScore =
-              virtualPoints
-                + getVirtualOpponentScore(player, match, tournament);
-            const points_product scaledScore =
-              points_product{ tournament.getPoints(player, match) }
-                * virtualScore;
-            result += scaledScore;
-            if (
-              result < scaledScore
-                || virtualScore < virtualPoints
-                || (virtualScore
-                      && scaledScore / virtualScore
-                          < tournament.getPoints(player, match)))
+            byeSeries = 0;
+          }
+        }
+        if (tournament.pointsForDraw > tournament.pointsForZeroPointBye)
+        {
+          const adjusted_score bonus =
+            adjusted_score(tournament.pointsForDraw)
+              - tournament.pointsForZeroPointBye;
+          for (tournament::round_index index{ }; index < byeSeries; ++index)
+          {
+            result += bonus;
+            if (result < bonus)
             {
-              assert(
-                tournament.playedRounds > tournament::maxRounds
-                  || tournament.pointsForWin > tournament::maxPoints
-                  || tournament.pointsForDraw > tournament::maxPoints
-                  || tournament.pointsForLoss > tournament::maxPoints
-                  || tournament.pointsForForfeitLoss > tournament::maxPoints
-                  || tournament.pointsForZeroPointBye > tournament::maxPoints
-                  || tournament.pointsForPairingAllocatedBye
-                      > tournament::maxPoints);
-              throw tournament::BuildLimitExceededException(
-                "This build supports at most "
-                  + (tournament.playedRounds > tournament::maxRounds
-                      ? utility::uintstringconversion
-                            ::toString(tournament::maxRounds)
-                          + " rounds."
-                      : utility::uintstringconversion
-                            ::toString(tournament::maxPoints, 1)
-                          + " points per match."));
+              throwLimitExceeded(tournament);
             }
           }
-          virtualPoints += tournament.getPoints(player, match);
-          if (
-            virtualPoints < tournament.getPoints(player, match)
-              && virtualPoints >= tournament.pointsForDraw)
-          {
-            assert(
-              tournament.playedRounds > tournament::maxRounds
-                || tournament.pointsForWin > tournament::maxPoints
-                || tournament.pointsForDraw > tournament::maxPoints
-                || tournament.pointsForLoss > tournament::maxPoints
-                || tournament.pointsForForfeitLoss > tournament::maxPoints
-                || tournament.pointsForZeroPointBye > tournament::maxPoints
-                || tournament.pointsForPairingAllocatedBye
-                    > tournament::maxPoints);
-            throw tournament::BuildLimitExceededException(
-              "This build supports at most "
-                + (tournament.playedRounds > tournament::maxRounds
-                    ? utility::uintstringconversion
-                          ::toString(tournament::maxRounds)
-                        + " rounds."
-                    : utility::uintstringconversion
-                          ::toString(tournament::maxPoints, 1)
-                        + "points per match."));
-          }
-          virtualPoints -= tournament.pointsForDraw;
-          ++roundIndex;
-        }
-        return result;
-      }
-
-      points_product calculateBuchholzTiebreak(
-        const tournament::Player &player,
-        const tournament::Tournament &tournament,
-        const std::vector<adjusted_score> &adjustedScores,
-        const bool median = false)
-      {
-        if (!player.isValid || (median && tournament.playedRounds <= 2))
-        {
-          return 0;
-        }
-        points_product result{ };
-        const adjusted_score futureVirtualPoints =
-          adjusted_score(tournament.playedRounds - 1u)
-            * tournament.pointsForDraw;
-        adjusted_score virtualPoints =
-          futureVirtualPoints + player.acceleration(tournament);
-        if (
-          virtualPoints < futureVirtualPoints
-            || (tournament.playedRounds > 1u
-                  && futureVirtualPoints / (tournament.playedRounds - 1u)
-                      < tournament.pointsForDraw))
-        {
-          assert(
-            tournament.playedRounds > tournament::maxRounds
-              || tournament.pointsForDraw > tournament::maxPoints);
-          throw tournament::BuildLimitExceededException(
-            "This build supports at most "
-              + (tournament.playedRounds > tournament::maxRounds
-                  ? utility::uintstringconversion
-                        ::toString(tournament::maxRounds)
-                      + " rounds."
-                  : utility::uintstringconversion
-                        ::toString(tournament::maxPoints, 1)
-                      + " points per draw."));
-        }
-
-        adjusted_score min =
-          std::numeric_limits<adjusted_score>::max();
-        adjusted_score max{ };
-
-        tournament::round_index roundIndex{ };
-        for (const tournament::Match &match : player.matches)
-        {
-          if (roundIndex >= tournament.playedRounds)
-          {
-            break;
-          }
-          adjusted_score adjustment;
-          if (match.gameWasPlayed)
-          {
-            adjustment = adjustedScores[match.opponent];
-          }
-          else
-          {
-            adjustment =
-              virtualPoints
-                + getVirtualOpponentScore(player, match, tournament);
-            if (adjustment < virtualPoints)
-            {
-              assert(
-                tournament.playedRounds > tournament::maxRounds
-                  || tournament.pointsForWin > tournament::maxPoints
-                  || tournament.pointsForDraw > tournament::maxPoints
-                  || tournament.pointsForLoss > tournament::maxPoints
-                  || tournament.pointsForForfeitLoss > tournament::maxPoints
-                  || tournament.pointsForZeroPointBye > tournament::maxPoints
-                  || tournament.pointsForPairingAllocatedBye
-                      > tournament::maxPoints);
-              throw tournament::BuildLimitExceededException(
-                "This build supports at most "
-                  + (tournament.playedRounds > tournament::maxRounds
-                      ? utility::uintstringconversion
-                            ::toString(tournament::maxRounds)
-                          + " rounds."
-                      : utility::uintstringconversion
-                            ::toString(tournament::maxPoints, 1)
-                          + " points per match."));
-            }
-          }
-          result += adjustment;
-          if (result < adjustment)
-          {
-            assert(
-              tournament.playedRounds > tournament::maxRounds
-                || tournament.pointsForWin > tournament::maxPoints
-                || tournament.pointsForDraw > tournament::maxPoints
-                || tournament.pointsForLoss > tournament::maxPoints
-                || tournament.pointsForForfeitLoss > tournament::maxPoints
-                || tournament.pointsForZeroPointBye > tournament::maxPoints
-                || tournament.pointsForPairingAllocatedBye
-                    > tournament::maxPoints);
-            throw tournament::BuildLimitExceededException(
-              "This build supports at most "
-                + (tournament.playedRounds > tournament::maxRounds
-                    ? utility::uintstringconversion
-                          ::toString(tournament::maxRounds)
-                        + " rounds."
-                    : utility::uintstringconversion
-                          ::toString(tournament::maxPoints, 1)
-                        + " points per match."));
-          }
-          min = std::min(min, adjustment);
-          max = std::max(max, adjustment);
-
-          virtualPoints += tournament.getPoints(player, match);
-          if (
-            virtualPoints < tournament.getPoints(player, match)
-              && virtualPoints >= tournament.pointsForDraw)
-          {
-            assert(
-              tournament.playedRounds > tournament::maxRounds
-                || tournament.pointsForWin > tournament::maxPoints
-                || tournament.pointsForDraw > tournament::maxPoints
-                || tournament.pointsForLoss > tournament::maxPoints
-                || tournament.pointsForForfeitLoss > tournament::maxPoints
-                || tournament.pointsForZeroPointBye > tournament::maxPoints
-                || tournament.pointsForPairingAllocatedBye
-                    > tournament::maxPoints);
-            throw tournament::BuildLimitExceededException(
-              "This build supports at most "
-                + (tournament.playedRounds > tournament::maxRounds
-                    ? utility::uintstringconversion
-                          ::toString(tournament::maxRounds)
-                        + " rounds."
-                    : utility::uintstringconversion
-                          ::toString(tournament::maxPoints, 1)
-                        + "points per match."));
-          }
-          virtualPoints -= tournament.pointsForDraw;
-          ++roundIndex;
-        }
-        if (median)
-        {
-          result -= min;
-          result -= max;
         }
         return result;
       }
 
       /**
-       * A class holding a player's accelerated score, rank index, and tiebreak
-       * scores, used to order the players within a scoregroup (including a
-       * floater from a higher scoregroup).
+       * Return the Sonneborn-Berger and the Buchholz sums of the player. A
+       * round the player did not play counts as a round played against
+       * himself with the registered result (C.04.4.2 1.7.2).
+       *
+       * @throws tournament::BuildLimitExceededException if a sum does not fit
+       * into the build's types.
+       */
+      std::pair<points_product, points_product> calculateIndexSums(
+        const tournament::Player &player,
+        const tournament::Tournament &tournament,
+        const std::vector<adjusted_score> &opponentScores)
+      {
+        points_product sonnebornBerger{ };
+        points_product buchholz{ };
+        if (!player.isValid)
+        {
+          return { sonnebornBerger, buchholz };
+        }
+        tournament::round_index roundIndex{ };
+        for (const tournament::Match &match : player.matches)
+        {
+          if (roundIndex++ >= tournament.playedRounds)
+          {
+            break;
+          }
+          const points_product opponentScore{
+            opponentScores[match.gameWasPlayed ? match.opponent : player.id]
+          };
+          const tournament::points points = tournament.getPoints(player, match);
+          const points_product addend = opponentScore * points;
+          sonnebornBerger += addend;
+          buchholz += opponentScore;
+          if (
+            sonnebornBerger < addend
+              || buchholz < opponentScore
+              || (opponentScore && addend / opponentScore < points))
+          {
+            throwLimitExceeded(tournament);
+          }
+        }
+        return { sonnebornBerger, buchholz };
+      }
+
+      /**
+       * A class holding a player's Index (C.04.4.2 1.8.1): the Buchholz and the
+       * Sonneborn-Berger values, followed by the pairing number. The players'
+       * scores are not part of the ranking.
        */
       struct MetricScores
       {
-        const tournament::points playerScore;
+        const points_product buchholz;
         const points_product sonnebornBerger;
-        const points_product buchholzTiebreak;
-        const points_product medianTiebreak;
         const tournament::player_index rankIndex;
 
         MetricScores(
-            const tournament::Player &player,
-            const tournament::Tournament &tournament,
-            const std::vector<adjusted_score> &adjustedScores)
-          : playerScore(player.scoreWithAcceleration(tournament)),
-            sonnebornBerger(
-              calculateSonnebornBerger(player, tournament, adjustedScores)),
-            buchholzTiebreak(
-              calculateBuchholzTiebreak(player, tournament, adjustedScores)),
-            medianTiebreak(
-              calculateBuchholzTiebreak(player, tournament, adjustedScores, true
-              )
-            ),
+            const std::pair<points_product, points_product> sums,
+            const tournament::Player &player)
+          : buchholz(sums.second),
+            sonnebornBerger(sums.first),
             rankIndex(player.rankIndex)
-        {
-          if (
-            playerScore
-              && (buchholzScore() / playerScore < buchholzTiebreak
-                    || medianScore() / playerScore < medianTiebreak))
-          {
-            assert(
-              tournament.playedRounds > tournament::maxRounds
-                || tournament.pointsForWin > tournament::maxPoints
-                || tournament.pointsForDraw > tournament::maxPoints
-                || tournament.pointsForLoss > tournament::maxPoints
-                || tournament.pointsForForfeitLoss > tournament::maxPoints
-                || tournament.pointsForZeroPointBye > tournament::maxPoints
-                || tournament.pointsForPairingAllocatedBye
-                    > tournament::maxPoints
-                || playerScore > tournament::maxPoints);
-            throw tournament::BuildLimitExceededException(
-              playerScore > tournament::maxPoints
-                ? "This build does not support scores above "
-                    + utility::uintstringconversion
-                        ::toString(tournament::maxPoints, 1)
-                    + '.'
-                : "This build supports at most "
-                    + (tournament.playedRounds > tournament::maxRounds
-                        ? utility::uintstringconversion
-                              ::toString(tournament::maxRounds)
-                            + " rounds."
-                        : utility::uintstringconversion
-                              ::toString(tournament::maxPoints, 1)
-                            + " points per match."));
-          }
-        }
+        { }
 
         /**
-         * Compare two players in the same scoregroup (including a floater from
-         * a higher scoregroup).
+         * Compare two players: the one that is less than the other has the
+         * lower rank (smaller Buchholz, then smaller Sonneborn-Berger, then
+         * larger pairing number).
          */
         bool operator<(const MetricScores &that) const
         {
           return
-            playerScore == that.playerScore
-              ? std::tie(
-                  sonnebornBerger,
-                  buchholzTiebreak,
-                  medianTiebreak,
-                  that.rankIndex
-                ) < std::tie(
-                      that.sonnebornBerger,
-                      that.buchholzTiebreak,
-                      that.medianTiebreak,
-                      rankIndex)
-              : std::make_tuple(
-                  sonnebornBerger,
-                  buchholzScore(),
-                  medianScore(),
-                  that.rankIndex
-                ) < std::make_tuple(
-                      that.sonnebornBerger,
-                      that.buchholzScore(),
-                      that.medianScore(),
-                      rankIndex);
-        }
-
-        points_product buchholzScore() const
-        {
-          return buchholzTiebreak * playerScore;
-        }
-        points_product medianScore() const
-        {
-          return medianTiebreak * playerScore;
+            std::tie(buchholz, sonnebornBerger, that.rankIndex)
+              < std::tie(that.buchholz, that.sonnebornBerger, rankIndex);
         }
       };
 
@@ -607,6 +302,68 @@ namespace swisssystems
       }
 
       /**
+       * Check whether all the players except the excluded one can be paired
+       * without violating the absolute criteria (C.04.4.2 2.1 C1 and C3), that
+       * is, whether the player can receive the pairing-allocated bye.
+       *
+       * @throws std::length_error if there are too many players.
+       */
+      bool canPairAllExcept(
+        const std::vector<const tournament::Player *> &players,
+        const tournament::Player &excluded,
+        const std::vector<std::unordered_set<tournament::player_index>>
+          &forbiddenPairs)
+      {
+        std::vector<const tournament::Player *> others;
+        for (const tournament::Player *const player : players)
+        {
+          if (player != &excluded)
+          {
+            others.push_back(player);
+          }
+        }
+        if (others.size() > ~matching_computer::size_type{ })
+        {
+          throw std::length_error("");
+        }
+        matching_computer computer(others.size(), maxEdgeWeight);
+        for (tournament::player_index index{ }; index < others.size(); ++index)
+        {
+          computer.addVertex();
+        }
+        for (tournament::player_index index0{ }; index0 < others.size(); ++index0)
+        {
+          for (
+            tournament::player_index index1{ };
+            index1 < index0;
+            ++index1)
+          {
+            if (
+              computeEdgeWeight(
+                *others[index0],
+                *others[index1],
+                forbiddenPairs,
+                true,
+                false))
+            {
+              computer.setEdgeWeight(index0, index1, 1);
+            }
+          }
+        }
+        computer.computeMatching();
+        const std::vector<matching_computer::vertex_index> matching =
+          computer.getMatching();
+        for (tournament::player_index index{ }; index < others.size(); ++index)
+        {
+          if (matching[index] == index)
+          {
+            return false;
+          }
+        }
+        return true;
+      }
+
+      /**
        * A function to compute the color given to the first argument, whose
        * opponent is the second argument.
        */
@@ -645,11 +402,8 @@ namespace swisssystems
         swisssystems::printChecklist(
           ostream,
           std::deque<std::string>{
+            "Buchholz",
             "Sonneborn-Berger",
-            "Buchholz score",
-            "Buchholz tiebreak",
-            "Median score",
-            "Median tiebreak",
             "Cur"
           },
           [&metricScores, &matching, bye, &tournament]
@@ -660,15 +414,9 @@ namespace swisssystems
               matching ? (*matching)[player.id] : nullptr;
             return std::deque<std::string>{
               utility::uintstringconversion
+                ::toString(metricScore.buchholz, 1),
+              utility::uintstringconversion
                 ::toString(metricScore.sonnebornBerger, 2),
-              utility::uintstringconversion
-                ::toString(metricScore.buchholzScore(), 2),
-              utility::uintstringconversion
-                ::toString(metricScore.buchholzTiebreak, 1),
-              utility::uintstringconversion
-                ::toString(metricScore.medianScore(), 2),
-              utility::uintstringconversion
-                ::toString(metricScore.medianTiebreak, 1),
               bye == &player ? "(bye)"
                 : opponent
                   ? '('
@@ -703,6 +451,23 @@ namespace swisssystems
       tournament::Tournament &&tournament,
       std::ostream *const ostream)
     {
+      // C.04.4.2 1.6: the seeding rounds, that is, half the rounds of the
+      // tournament (rounded down) but at most 4, are paired with the Dutch
+      // system.
+      if (
+        tournament.playedRounds
+          < std::min<tournament::round_index>(tournament.expectedRounds / 2u, 4u)
+      )
+      {
+#ifndef OMIT_DUTCH
+        return dutch::computeMatching(std::move(tournament), ostream);
+#else
+        throw tournament::BuildLimitExceededException(
+          "This build does not support the seeding rounds of the Burstein "
+          "system, which are paired with the Dutch system.");
+#endif
+      }
+
       // Compute tiebreak scores for each player, and sort them into scoregroups
       // and within scoregroups.
       std::vector<const tournament::Player *> sortedPlayers;
@@ -711,28 +476,21 @@ namespace swisssystems
       auto forbiddenPairs = tournament.resolveForbiddenPairs(tournament.playedRounds);
       for (tournament::Player &player : tournament.players)
       {
-        adjusted_score adjustedScore{ };
         if (player.isValid)
         {
           if (player.matches.size() <= tournament.playedRounds)
           {
             sortedPlayers.push_back(&player);
           }
-          adjustedScore = player.acceleration(tournament);
-          tournament::round_index matchIndex{ };
           for (const tournament::Match &match : player.matches)
           {
-            if (matchIndex++ < tournament.playedRounds)
-            {
-              adjustedScore += getAdjustedPoints(player, match, tournament);
-            }
             if (match.gameWasPlayed)
             {
               forbiddenPairs[player.id].insert(match.opponent);
             }
           }
         }
-        adjustedScores.push_back(adjustedScore);
+        adjustedScores.push_back(getOpponentScore(player, tournament));
       }
 
       if (
@@ -748,7 +506,9 @@ namespace swisssystems
       std::vector<MetricScores> metricScores;
       for (const tournament::Player &player : tournament.players)
       {
-        metricScores.emplace_back(player, tournament, adjustedScores);
+        metricScores.emplace_back(
+          calculateIndexSums(player, tournament, adjustedScores),
+          player);
       }
       std::sort(
         sortedPlayers.begin(),
@@ -777,13 +537,47 @@ namespace swisssystems
       const tournament::Player *bye{ };
       if (sortedPlayers.size() & 1u)
       {
+        // C.04.4.2 3.1: the player who has not received a bye or scored a
+        // forfeit win, whose removal lets all the other players be paired,
+        // with the lowest score, then the most played games, then the lowest
+        // rank. The candidates are visited in that order.
+        std::vector<const tournament::Player *> candidates(
+          sortedPlayers.rbegin(),
+          sortedPlayers.rend());
+        std::stable_sort(
+          candidates.begin(),
+          candidates.end(),
+          [&tournament](
+            const tournament::Player *const player0,
+            const tournament::Player *const player1)
+          {
+            const tournament::points score0 =
+              player0->scoreWithAcceleration(tournament);
+            const tournament::points score1 =
+              player1->scoreWithAcceleration(tournament);
+            return
+              score0 != score1
+                ? score0 < score1
+                : player0->playedGames > player1->playedGames;
+          });
+        bool eligibleForBye{ };
+        bool pairingIsPossible{ };
         auto playerIterator = sortedPlayers.end();
-        bool eligibleForBye;
-        do
+        for (const tournament::Player *const candidate : candidates)
         {
-          --playerIterator;
-          eligibleForBye = swisssystems::eligibleForByePre2025Rules(**playerIterator);
-        } while (playerIterator != sortedPlayers.begin() && !eligibleForBye);
+          if (!swisssystems::eligibleForBye(*candidate, tournament))
+          {
+            continue;
+          }
+          eligibleForBye = true;
+          if (canPairAllExcept(sortedPlayers, *candidate, forbiddenPairs))
+          {
+            pairingIsPossible = true;
+            playerIterator =
+              std::find(sortedPlayers.begin(), sortedPlayers.end(), candidate);
+            break;
+          }
+        }
         if (!eligibleForBye)
         {
           if (ostream)
@@ -796,6 +590,20 @@ namespace swisssystems
           }
           throw NoValidPairingException(
             "No player is eligible for the pairing-allocated bye.");
+        }
+        if (!pairingIsPossible)
+        {
+          if (ostream)
+          {
+            printChecklist(
+              tournament,
+              sortedPlayers,
+              *ostream,
+              metricScores);
+          }
+          throw NoValidPairingException(
+            "The non-bye players cannot be simultaneously paired without "
+            "violating the absolute criteria.");
         }
         result.emplace_back((*playerIterator)->id, (*playerIterator)->id);
         bye = *playerIterator;
