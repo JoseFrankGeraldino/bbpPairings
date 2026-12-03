@@ -724,8 +724,14 @@ namespace fileformats
         if (!tournament.playersByRank.size() || !tournament.expectedRounds)
           return;
 
-        const tournament::player_index lastAcceleratedRank =
-          (tournament.playersByRank.size() - 1u) / 2u;
+        // C.04.7 Article 1.2: GA holds "the first half of the participants,
+        // rounded up to the nearest even number", that is 2 * Q with Q the
+        // number of participants divided by 4 and rounded upwards. A single
+        // participant is the whole of GA.
+        const auto playerCount = tournament.playersByRank.size();
+        const auto groupASize =
+          std::min(playerCount, ((playerCount - 1u) / 4u + 1u) * 2u);
+        const tournament::player_index lastAcceleratedRank = groupASize - 1u;
         const auto lastAccelerationRound = (tournament.expectedRounds - 1u) / 2u;
         const auto lastFullAccelerationRound = lastAccelerationRound / 2u;
         for (
