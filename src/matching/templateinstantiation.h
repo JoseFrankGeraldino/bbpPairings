@@ -4,7 +4,9 @@
 #include <swisssystems/burstein.h>
 #include <swisssystems/dutch.h>
 
-#ifdef OMIT_BURSTEIN
+// The Burstein system uses the edge weight type of the Dutch system, which must
+// be instantiated only once.
+#if defined(OMIT_BURSTEIN) || !defined(OMIT_DUTCH)
 #define MATCHING_EDGE_WEIGHT_BURSTEIN(a)
 #else
 #define MATCHING_EDGE_WEIGHT_BURSTEIN(a) \

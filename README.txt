@@ -15,12 +15,9 @@ not a full tournament manager, just an engine for computing the pairings.
 The program currently implements the 2025 rules for the Dutch system (the
 effective date for the rules was delayed to 2026). It also includes an
 implementation of the Burstein system as specified from 1 February 2026
-(C.04.4.2, approved on 28 October 2025): the seeding rounds, the Index ranking
-and the pairing-allocated bye follow that text. The handling of floaters
-between scoregroups (criteria C5 to C8) still uses the matching structure of
-the earlier implementation and has not been re-derived from the 2026 text
-article by article. The implementation of the Burstein system has not been
-endorsed by FIDE.
+(C.04.4.2, approved on 28 October 2025), article by article; see "Burstein
+system" below. The implementation of the Burstein system has not been endorsed
+by FIDE.
 
 The program's interface is designed to be very similar to that described in the
 advanced user manual for JaVaFo 1.4 (with permission to do so from the author,
@@ -130,6 +127,46 @@ tournament. The line is written before the tournament is generated in case the
 program fails to generate the tournament for whatever reason, such as a program
 crash.
 
+Burstein system
+---------------
+The Burstein system follows the text applying from 1 February 2026
+(C.04.4.2). Where each article is implemented (src/swisssystems/burstein.cpp)
+and tested (test/tests):
+
+- 1.6 Seeding rounds: min(rounds / 2, 4) rounds paired with the Dutch system
+  (computeMatching; burstein_2026_seeding).
+- 1.7, 1.8 Index: Buchholz, then Sonneborn-Berger, then pairing number; a round
+  not played counts as played against himself, zero-point byes up to the
+  current round count as draws for the opponents, acceleration points are
+  excluded (getOpponentScore, calculateIndexSums, MetricScores;
+  burstein_2026_index).
+- 2.1 [C1] to [C3] and 2.2 [C4]: compatible; every edge of the matching is a
+  compatible pair and the matching pairs all players still to be paired, so
+  every bracket leaves a complete pairing for the players below
+  (pairBracket; burstein_2026_c5, burstein_2026_c7).
+- 3.1 Pairing-allocated bye: eligible ([C2]), leaves a complete pairing, lowest
+  score, most games played, lowest rank (computeMatching, canPairAllExcept;
+  burstein_2026_bye, burstein_bye_checklist).
+- 1.9.2, 3.2 Brackets: the incoming floaters and the highest scoregroup not
+  paired yet, paired from the top scoregroup down (pairBracket).
+- 2.3.1 [C5] maximise the pairs of the bracket, 2.3.2 [C6] minimise the scores
+  of the outgoing floaters in descending order, 2.3.3 [C7] the next bracket
+  (outgoing floaters and next scoregroup) complies best with [C5] and [C6],
+  2.3.4 [C8] minimise the players without their colour preference: one field
+  each in the edge weight, in this order of priority, the score criteria with
+  one field per score level (computeEdgeWeight, insertFloaterScoreFields;
+  burstein_2026_c5, burstein_2026_c6, burstein_2026_c7, burstein_2026_c8).
+- 3.2.2, 4 Order of pairings: among the best pairings, the first one by BSN
+  (Index order in the bracket), the opponent of BSN 1 with the largest BSN
+  first, a floater (BSN 0) last, then BSN 2, and so on (pairBracket;
+  burstein_2026_order).
+- 5 Colours, with C.04.2 3.4 (only played games count in the colour history)
+  (choosePlayerColor; every test above states the colour rule it shows).
+
+[C7] is read as: among the choices of outgoing floaters equal on [C5] and
+[C6], prefer the one whose next bracket has more pairs, then outgoing floaters
+with lower scores.
+
 Checklist
 ---------
 The checklist format of BBP Pairings is similar to that used by JaVaFo. However,
@@ -198,8 +235,10 @@ Time complexity
 Let n denote the largest player ID in a given tournament and r the number of
 rounds already played. For simplicity, assume r is O(n).
 
-This program is believed to achieve a theoretical runtime that is O(n^3) for
-pairing a single round using the Burstein system.
+Pairing a single round using the Burstein system is believed to take time
+O(s * n^3), where s is the number of occupied score groups: each bracket
+computes a maximum weight matching of the players still to be paired, then
+updates it once per player of the bracket.
 
 For the Dutch system, pairing a round is believed to take time
 O(n^3 * s^2 * log n), where s is the number of occupied score groups

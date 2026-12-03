@@ -26,7 +26,6 @@ namespace swisssystems
   {
     namespace
     {
-      using namespace detail;
 
       constexpr unsigned int adjustedScoreSize =
         utility::typesizes
@@ -206,99 +205,143 @@ namespace swisssystems
       };
 
       /**
-       * Compute the weight of the edge to be passed to the matching algorithm.
-       * useDueColor should be false for players with different scores.
-       * The function assumes the two players are eligible to be paired (that
-       * is, they are in the same scoregroup, or one could be floated into the
-       * scoregroup of the other). The ranking of the player's opponents is not
-       * incorporated.
-       *
-       * The edge weight is of the form 1 001 001 037 where the first 1
-       * indicates two players are compatible (have not met and do not violate
-       * absolute color preferences), the second one indicates the players are
-       * from the same scoregroup (after merging), the third one indicates that
-       * the players have different due colors, and the last section is reserved
-       * for use in ranking the player's opponents.
+       * Check whether the two players may meet: they have not met
+       * (C.04.4.2 2.1.1, [C1]) and do not have the same absolute colour
+       * preference (2.1.3, [C3]).
        */
-      matching_computer::edge_weight computeEdgeWeight(
+      bool compatible(
         const tournament::Player &player0,
         const tournament::Player &player1,
         const std::vector<std::unordered_set<tournament::player_index>>
-          &forbiddenPairs,
-        bool sameScoreGroup,
-        bool useDueColor)
+          &forbiddenPairs)
       {
         return
-          forbiddenPairs[player0.id].count(player1.id)
-              || (player0.absoluteColorPreference()
-                    && player1.absoluteColorPreference()
-                    && player0.colorPreference == player1.colorPreference)
-            ? 0
-            : compatibleMultiplier
-                + sameScoreGroup * sameScoreGroupMultiplier
-                + (
-                    sameScoreGroup
-                      && useDueColor
-                      && colorPreferencesAreCompatible(
-                          player0.colorPreference,
-                          player1.colorPreference)
-                  ) * colorMultiplier;
+          !forbiddenPairs[player0.id].count(player1.id)
+            && !forbiddenPairs[player1.id].count(player0.id)
+            && !(player0.absoluteColorPreference()
+                  && player1.absoluteColorPreference()
+                  && player0.colorPreference == player1.colorPreference);
       }
 
       /**
-       * Check, for all scoregroups in the tentative matching, that all players
-       * are matched (except one in the lowest matched scoregroup) and that
-       * there is at most one floater from each scoregroup.
+       * The place of a player still to be paired while a bracket is paired.
        */
-      bool checkMatchingIsValid(
-        const matching_computer &matchingComputer,
-        const std::deque<tournament::player_index> &scoreGroups)
+      enum Role : unsigned char
       {
-        const std::vector<matching_computer::vertex_index> currentMatching =
-          matchingComputer.getMatching();
-        std::deque<tournament::player_index>::const_iterator
-            scoreGroupIterator =
-          scoreGroups.begin();
+        ROLE_BRACKET, // in the bracket (C.04.4.2 1.2.2)
+        ROLE_NEXT, // resident of the next scoregroup
+        ROLE_LOWER // in a lower scoregroup
+      };
 
-        assert(0 == *scoreGroupIterator);
+      /**
+       * The position of a score among the scores of the players still to be
+       * paired, 0 for the lowest score.
+       */
+      typedef tournament::player_index score_level;
 
-        utility::uinttypes::uint_least_for_value<3> unmatchedPlayerCount{ };
-        tournament::player_index scoreGroupBegin;
-        tournament::player_index vertexIndex{ };
-        for (const tournament::player_index matchedIndex : currentMatching)
+      /**
+       * Add one field per score level to the edge weight, from the highest
+       * level down. Field j holds 1 when the edge makes an outgoing floater
+       * whose score level is below j. The sum over a matching then counts, in
+       * field j, the floaters with a score below level j: with the number of
+       * floaters fixed, the matching maximises these counts from the highest
+       * level down, that is, it minimises the scores of the floaters taken in
+       * descending order (C.04.4.2 2.3.2, [C6]).
+       */
+      void insertFloaterScoreFields(
+        matching_computer::edge_weight &edgeWeight,
+        const bool floats,
+        const score_level floaterLevel,
+        const score_level levelCount,
+        const unsigned int fieldBits)
+      {
+        for (score_level level = levelCount; level > 0u; --level)
         {
-          if (vertexIndex >= scoreGroups.back())
-          {
-            return true;
-          }
-          if (vertexIndex >= *scoreGroupIterator)
-          {
-            unmatchedPlayerCount = 0;
-            scoreGroupBegin = vertexIndex;
-            do
-            {
-              ++scoreGroupIterator;
-            } while (vertexIndex >= *scoreGroupIterator);
-          }
-          if (
-            vertexIndex == matchedIndex && vertexIndex < *++scoreGroups.rbegin()
-          )
-          {
-            return false;
-          }
-          if (
-            vertexIndex == matchedIndex
-              || matchedIndex < scoreGroupBegin
-              || matchedIndex >= *scoreGroupIterator)
-          {
-            if (++unmatchedPlayerCount > (*scoreGroupIterator & 1 ? 2 : 1))
-            {
-              return false;
-            }
-          }
-          ++vertexIndex;
+          edgeWeight <<= fieldBits;
+          edgeWeight |= floats && floaterLevel < level - 1u;
         }
-        return true;
+      }
+
+      /**
+       * Compute the weight of the edge between two players still to be
+       * paired, while the bracket is paired. A maximum weight matching of all
+       * the players still to be paired then satisfies, in this order of
+       * priority (C.04.4.2 2.2 and 2.3; one field each, fieldBits wide):
+       * - [C4] all the players are paired (absolute criteria: no edge);
+       * - [C5] the number of pairs in the bracket is maximal;
+       * - [C6] the scores of the outgoing floaters of the bracket, taken in
+       *   descending order, are minimal (one field per score level);
+       * - [C7] the next bracket (the outgoing floaters and the next
+       *   scoregroup) complies with [C5] and [C6]: its number of pairs is
+       *   maximal, then the scores of its outgoing floaters are minimal;
+       * - [C8] the number of players of the bracket who do not get their
+       *   colour preference is minimal: a pair of the bracket counts when
+       *   both colour preferences can be granted (C.04.4.2 1.5).
+       * The lowest field is left at zero for the order of pairings
+       * (Article 4).
+       */
+      matching_computer::edge_weight computeEdgeWeight(
+        const tournament::Player &player0,
+        const Role role0,
+        const score_level level0,
+        const tournament::Player &player1,
+        const Role role1,
+        const score_level level1,
+        const std::vector<std::unordered_set<tournament::player_index>>
+          &forbiddenPairs,
+        const score_level levelCount,
+        const unsigned int fieldBits,
+        const matching_computer::edge_weight &maxEdgeWeight)
+      {
+        matching_computer::edge_weight result{ maxEdgeWeight };
+        result &= 0u;
+        if (!compatible(player0, player1, forbiddenPairs))
+        {
+          return result;
+        }
+
+        // [C4]
+        result |= 1u;
+
+        // [C5]
+        const bool bothInBracket =
+          role0 == ROLE_BRACKET && role1 == ROLE_BRACKET;
+        result <<= fieldBits;
+        result |= bothInBracket;
+
+        // [C6] A player of the bracket paired outside it floats.
+        insertFloaterScoreFields(
+          result,
+          (role0 == ROLE_BRACKET) != (role1 == ROLE_BRACKET),
+          role0 == ROLE_BRACKET ? level0 : level1,
+          levelCount,
+          fieldBits);
+
+        // [C7] The next bracket pairs a resident of the next scoregroup with
+        // another one or with a floater of the bracket. A player of the next
+        // bracket paired with a player of a lower scoregroup floats from it.
+        result <<= fieldBits;
+        result |=
+          (role0 == ROLE_NEXT && role1 != ROLE_LOWER)
+            || (role1 == ROLE_NEXT && role0 != ROLE_LOWER);
+        insertFloaterScoreFields(
+          result,
+          (role0 == ROLE_LOWER) != (role1 == ROLE_LOWER),
+          role0 == ROLE_LOWER ? level1 : level0,
+          levelCount,
+          fieldBits);
+
+        // [C8]
+        result <<= fieldBits;
+        result |=
+          bothInBracket
+            && colorPreferencesAreCompatible(
+                player0.colorPreference,
+                player1.colorPreference);
+
+        // Article 4
+        result <<= fieldBits;
+        return result;
       }
 
       /**
@@ -326,7 +369,8 @@ namespace swisssystems
         {
           throw std::length_error("");
         }
-        matching_computer computer(others.size(), maxEdgeWeight);
+        const matching_computer::edge_weight one{ 1u };
+        matching_computer computer(others.size(), one);
         for (tournament::player_index index{ }; index < others.size(); ++index)
         {
           computer.addVertex();
@@ -338,15 +382,9 @@ namespace swisssystems
             index1 < index0;
             ++index1)
           {
-            if (
-              computeEdgeWeight(
-                *others[index0],
-                *others[index1],
-                forbiddenPairs,
-                true,
-                false))
+            if (compatible(*others[index0], *others[index1], forbiddenPairs))
             {
-              computer.setEdgeWeight(index0, index1, 1);
+              computer.setEdgeWeight(index0, index1, one);
             }
           }
         }
@@ -437,13 +475,282 @@ namespace swisssystems
           sortedPlayers
         );
       }
+
+      /**
+       * Pair the highest bracket (C.04.4.2 1.9.2): the incoming floaters and
+       * the highest scoregroup not paired yet. remaining holds the players
+       * still to be paired, by descending score, and isFloater marks the
+       * incoming floaters. The pairs are added to result and matchingById,
+       * the paired players are removed from remaining, and isFloater then
+       * marks the outgoing floaters, which are the incoming floaters of the
+       * next bracket.
+       *
+       * Return false if the players cannot all be paired ([C4]).
+       *
+       * @throws std::length_error if there are too many players.
+       */
+      bool pairBracket(
+        std::vector<const tournament::Player *> &remaining,
+        std::vector<bool> &isFloater,
+        std::list<Pairing> &result,
+        std::vector<const tournament::Player *> &matchingById,
+        const tournament::Tournament &tournament,
+        const std::vector<std::unordered_set<tournament::player_index>>
+          &forbiddenPairs,
+        const std::vector<MetricScores> &metricScores)
+      {
+        if (remaining.size() > ~matching_computer::size_type{ })
+        {
+          throw std::length_error("");
+        }
+        const tournament::player_index vertexCount = remaining.size();
+
+        // The residents are the players of the highest scoregroup that has
+        // not been paired yet; the incoming floaters have higher scores.
+        std::vector<tournament::points> scores;
+        for (const tournament::Player *const player : remaining)
+        {
+          scores.push_back(player->scoreWithAcceleration(tournament));
+        }
+        tournament::player_index firstResident{ };
+        while (
+          firstResident < vertexCount && isFloater[remaining[firstResident]->id]
+        )
+        {
+          ++firstResident;
+        }
+        if (firstResident >= vertexCount)
+        {
+          return false;
+        }
+        const tournament::points residentScore = scores[firstResident];
+        std::vector<Role> roles;
+        bool nextScoreFound{ };
+        tournament::points nextScore{ };
+        for (tournament::player_index index{ }; index < vertexCount; ++index)
+        {
+          if (
+            isFloater[remaining[index]->id] || scores[index] == residentScore)
+          {
+            roles.push_back(ROLE_BRACKET);
+          }
+          else
+          {
+            if (!nextScoreFound)
+            {
+              nextScoreFound = true;
+              nextScore = scores[index];
+            }
+            roles.push_back(
+              scores[index] == nextScore ? ROLE_NEXT : ROLE_LOWER);
+          }
+        }
+
+        std::vector<tournament::points> distinctScores(scores);
+        std::sort(distinctScores.begin(), distinctScores.end());
+        distinctScores.erase(
+          std::unique(distinctScores.begin(), distinctScores.end()),
+          distinctScores.end());
+        const score_level levelCount = distinctScores.size();
+        std::vector<score_level> levels;
+        for (const tournament::points score : scores)
+        {
+          levels.push_back(
+            std::lower_bound(
+                distinctScores.begin(),
+                distinctScores.end(),
+                score)
+              - distinctScores.begin());
+        }
+
+        // The sum of a field over a matching is at most vertexCount / 2, and
+        // the Article 4 field holds at most vertexCount.
+        const unsigned int fieldBits =
+          utility::typesizes::bitsToRepresent<unsigned int>(vertexCount);
+        const unsigned int weightBits =
+          fieldBits * (2u * static_cast<unsigned int>(levelCount) + 5u);
+        // The matching computer needs two more bits than the edge weights.
+        matching_computer::edge_weight maxEdgeWeight{ 1u };
+        maxEdgeWeight.shiftGrow(weightBits + 2u);
+        maxEdgeWeight >>= 2u;
+        maxEdgeWeight -= 1u;
+        matching_computer::edge_weight zero{ maxEdgeWeight };
+        zero &= 0u;
+
+        matching_computer computer(vertexCount, maxEdgeWeight);
+        for (tournament::player_index index{ }; index < vertexCount; ++index)
+        {
+          computer.addVertex();
+        }
+        // baseWeights[index0][index1] for index1 < index0.
+        std::vector<std::vector<matching_computer::edge_weight>> baseWeights(
+          vertexCount);
+        for (tournament::player_index index0{ }; index0 < vertexCount; ++index0)
+        {
+          for (
+            tournament::player_index index1{ };
+            index1 < index0;
+            ++index1)
+          {
+            baseWeights[index0].push_back(
+              computeEdgeWeight(
+                *remaining[index0],
+                roles[index0],
+                levels[index0],
+                *remaining[index1],
+                roles[index1],
+                levels[index1],
+                forbiddenPairs,
+                levelCount,
+                fieldBits,
+                maxEdgeWeight));
+            computer.setEdgeWeight(
+              index0,
+              index1,
+              baseWeights[index0].back());
+          }
+        }
+        const auto baseWeight =
+          [&baseWeights](
+            const tournament::player_index index0,
+            const tournament::player_index index1)
+            -> const matching_computer::edge_weight &
+          {
+            return
+              index0 > index1
+                ? baseWeights[index0][index1]
+                : baseWeights[index1][index0];
+          };
+
+        computer.computeMatching();
+        {
+          const std::vector<matching_computer::vertex_index> matching =
+            computer.getMatching();
+          for (tournament::player_index index{ }; index < vertexCount; ++index)
+          {
+            if (matching[index] == index)
+            {
+              return false;
+            }
+          }
+        }
+
+        // C.04.4.2 4.1: the players of the bracket by in-bracket sequence
+        // number (BSN), that is, by ranking order (Article 1.8).
+        std::vector<tournament::player_index> bracket;
+        for (tournament::player_index index{ }; index < vertexCount; ++index)
+        {
+          if (roles[index] == ROLE_BRACKET)
+          {
+            bracket.push_back(index);
+          }
+        }
+        std::sort(
+          bracket.begin(),
+          bracket.end(),
+          [&metricScores, &remaining](
+            const tournament::player_index index0,
+            const tournament::player_index index1)
+          {
+            return
+              metricScores[remaining[index1]->id]
+                < metricScores[remaining[index0]->id];
+          });
+        std::vector<tournament::player_index> bsn(vertexCount);
+        for (tournament::player_index index{ }; index < bracket.size(); ++index)
+        {
+          bsn[bracket[index]] = index + 1u;
+        }
+
+        // C.04.4.2 3.2.2 and 4.2 to 4.3: among the pairings that comply best
+        // with the criteria, take the first one in the order of Article 4.
+        // A pairing comes first if BSN 1 has the opponent with the larger BSN,
+        // an outgoing floater (virtual opponent, BSN 0) coming last; then BSN
+        // 2, and so on. So, for each player by BSN, add the BSN of each
+        // possible opponent in the bracket to the Article 4 field of the edge
+        // and keep the opponent of the best matching.
+        std::vector<bool> decided(vertexCount);
+        std::vector<bool> paired(vertexCount);
+        for (const tournament::player_index vertex : bracket)
+        {
+          if (decided[vertex])
+          {
+            continue;
+          }
+          decided[vertex] = true;
+          for (const tournament::player_index neighbor : bracket)
+          {
+            if (!decided[neighbor] && baseWeight(vertex, neighbor))
+            {
+              matching_computer::edge_weight edgeWeight =
+                baseWeight(vertex, neighbor);
+              edgeWeight += bsn[neighbor];
+              computer.setEdgeWeight(vertex, neighbor, std::move(edgeWeight));
+            }
+          }
+          computer.computeMatching();
+          const tournament::player_index match =
+            computer.getMatching()[vertex];
+          if (roles[match] == ROLE_BRACKET)
+          {
+            decided[match] = true;
+            paired[vertex] = true;
+            paired[match] = true;
+            const tournament::Player &player = *remaining[vertex];
+            const tournament::Player &opponent = *remaining[match];
+            matchingById[player.id] = &opponent;
+            matchingById[opponent.id] = &player;
+            result.emplace_back(
+              player.id,
+              opponent.id,
+              choosePlayerColor(player, opponent, tournament, metricScores));
+            // Keep the pair in the matching from now on.
+            for (
+              tournament::player_index index{ };
+              index < vertexCount;
+              ++index)
+            {
+              if (index != vertex && index != match)
+              {
+                computer.setEdgeWeight(vertex, index, zero);
+                computer.setEdgeWeight(match, index, zero);
+              }
+            }
+            computer.setEdgeWeight(vertex, match, baseWeight(vertex, match));
+          }
+          else
+          {
+            // The player floats: no opponent in the bracket any more.
+            for (const tournament::player_index neighbor : bracket)
+            {
+              if (neighbor != vertex && !decided[neighbor])
+              {
+                computer.setEdgeWeight(vertex, neighbor, zero);
+              }
+            }
+          }
+        }
+
+        std::vector<const tournament::Player *> unpaired;
+        for (tournament::player_index index{ }; index < vertexCount; ++index)
+        {
+          isFloater[remaining[index]->id] =
+            roles[index] == ROLE_BRACKET && !paired[index];
+          if (!paired[index])
+          {
+            unpaired.push_back(remaining[index]);
+          }
+        }
+        remaining = std::move(unpaired);
+        return true;
+      }
     }
 
     /**
      * Return a list of the pairings (in arbitrary order) produced by running
-     * the Burstein algorithm. This runs in theoretical time O(n^3 + nr) for n
-     * players and r previous rounds. If ostream is nonnull, output a checklist
-     * file.
+     * the Burstein algorithm. This runs in theoretical time O(s n^3 + nr) for n
+     * players, s scoregroups and r previous rounds. If ostream is nonnull,
+     * output a checklist file.
      *
      * @throws NoValidPairingExists if no valid pairing exists.
      */
@@ -623,275 +930,35 @@ namespace swisssystems
         sortedPlayers.insert(sortedPlayers.begin() + byePosition, bye);
       }
 
-      matching_computer matchingComputer(vertexLabels.size(), maxEdgeWeight);
-      if (vertexLabels.size() > ~matching_computer::size_type{ })
-      {
-        throw std::length_error("");
-      }
-
-      // Add the vertices to the matching computer.
-      for (
-        tournament::player_index playerIndex{ };
-        playerIndex < vertexLabels.size();
-        ++playerIndex)
-      {
-        matchingComputer.addVertex();
-      }
-
-      /**
-       * The scoreGroups deque contains the vertex indices of the start of each
-       * scoregroup in order. If a scoregroup can have no floaters to the next
-       * scoregroup, the start index is included twice.
-       */
-      std::deque<tournament::player_index> scoreGroups{ 0, 0 };
-
-      // Determine the scoregroups to be used for pairing, merging a scoregroup
-      // and the one below it if the scoregroup cannot be paired.
-      bool matchingIsValid = true;
-      while (scoreGroups.back() < vertexLabels.size())
-      {
-        // Assign players to one scoregroup.
-        scoreGroups.push_back(scoreGroups.back());
-        do
-        {
-          // Keep merging with lower scoregroups as needed.
-          const tournament::player_index scoreGroupBegin = scoreGroups.back();
-          do
-          {
-            // Add all the players with one score to a scoregroup.
-            for (
-              tournament::player_index vertexIndex =
-                *++++scoreGroups.rbegin();
-              vertexIndex < scoreGroups.back();
-              ++vertexIndex)
-            {
-              matchingComputer.setEdgeWeight(
-                scoreGroups.back(),
-                vertexIndex,
-                computeEdgeWeight(
-                  *vertexLabels[vertexIndex],
-                  *vertexLabels[scoreGroups.back()],
-                  forbiddenPairs,
-                  vertexIndex >= *++scoreGroups.rbegin(),
-                  false));
-            }
-            ++scoreGroups.back();
-          } while (
-            scoreGroups.back() < vertexLabels.size()
-              && vertexLabels[scoreGroupBegin]
-                    ->scoreWithAcceleration(tournament)
-                  == vertexLabels[scoreGroups.back()]
-                      ->scoreWithAcceleration(tournament)
-          );
-          // Create a virtual opponent for players in the current scoregroup
-          // to ensure that no player in higher scoregroup remains unpaired.
-          if (scoreGroups.back() & 1u)
-          {
-            for (
-              tournament::player_index vertexIndex =
-                *std::next(scoreGroups.rbegin(), 1);
-              vertexIndex < scoreGroups.back();
-              ++vertexIndex)
-            {
-              matchingComputer.setEdgeWeight(
-                scoreGroups.back(),
-                vertexIndex,
-                compatibleMultiplier);
-            }
-          }
-          matchingComputer.computeMatching();
-          matchingIsValid = checkMatchingIsValid(matchingComputer, scoreGroups);
-        } while (scoreGroups.back() < vertexLabels.size() && !matchingIsValid);
-        if (
-          scoreGroups.back() < vertexLabels.size() && !(scoreGroups.back() & 1u)
-        )
-        {
-          scoreGroups.push_back(scoreGroups.back());
-        }
-      }
-
-      // If the last scoregroup cannot be paired and there is another scoregroup
-      // above it, merge the two scoregroups. Repeat.
-      while (scoreGroups.size() > 3u && !matchingIsValid)
-      {
-        scoreGroups.pop_back();
-        const tournament::player_index boundaryVertex = scoreGroups.back();
-        scoreGroups.pop_back();
-        const tournament::player_index scoreGroupBegin = scoreGroups.back();
-        scoreGroups.pop_back();
-        for (
-          tournament::player_index outerIndex = scoreGroups.back();
-          outerIndex < boundaryVertex;
-          ++outerIndex)
-        {
-          for (
-            tournament::player_index innerIndex = boundaryVertex;
-            innerIndex < vertexLabels.size();
-            ++innerIndex)
-          {
-            matchingComputer.setEdgeWeight(
-              outerIndex,
-              innerIndex,
-              computeEdgeWeight(
-                *vertexLabels[outerIndex],
-                *vertexLabels[innerIndex],
-                forbiddenPairs,
-                outerIndex >= scoreGroupBegin,
-                false));
-          }
-        }
-        matchingComputer.computeMatching();
-        scoreGroups.push_back(scoreGroupBegin);
-        scoreGroups.push_back(vertexLabels.size());
-        matchingIsValid = checkMatchingIsValid(matchingComputer, scoreGroups);
-      }
-
-      if (!matchingIsValid)
-      {
-        if (ostream)
-        {
-          printChecklist(
-            tournament,
-            sortedPlayers,
-            *ostream,
-            metricScores,
-            bye);
-        }
-        throw NoValidPairingException(
-          "The non-bye players cannot be simultaneously paired without "
-          "violating the absolute criteria.");
-      }
-
-      // Optimize the matching so that players at the top of their scoregroup
-      // play those at the bottom.
-
+      // C.04.4.2 1.9.2: pair the brackets from the top scoregroup down.
       std::vector<const tournament::Player *>
         matchingById(tournament.players.size());
-      std::deque<tournament::player_index>::iterator scoreGroupIterator =
-        scoreGroups.begin();
-      tournament::player_index scoreGroupBegin = *scoreGroupIterator;
-      tournament::player_index floaterIndex;
-      bool isFloater{ };
-      // Iterate over the scoregroups.
-      while (++scoreGroupIterator != scoreGroups.end())
+      std::vector<bool> isFloater(tournament.players.size());
+      while (!vertexLabels.empty())
       {
-        // Some scoregroup boundaries are repeated.
-        if (scoreGroupBegin == *scoreGroupIterator)
+        if (
+          !pairBracket(
+            vertexLabels,
+            isFloater,
+            result,
+            matchingById,
+            tournament,
+            forbiddenPairs,
+            metricScores))
         {
-          continue;
-        }
-        // Collect the players to be paired in the scoregroup, including a
-        // player floated from a higher scoregroup, ordered based on SB, etc.
-        std::list<tournament::player_index> fullScoreGroup;
-        for (
-          tournament::player_index playerIndex = scoreGroupBegin;
-          playerIndex < *scoreGroupIterator;
-          ++playerIndex)
-        {
-          fullScoreGroup.push_back(playerIndex);
-        }
-        if (isFloater)
-        {
-          fullScoreGroup.push_back(floaterIndex);
-          isFloater = false;
-        }
-        fullScoreGroup.sort(
-          [&metricScores, &vertexLabels](const tournament::player_index index0,
-             const tournament::player_index index1)
+          if (ostream)
           {
-            return
-              metricScores[vertexLabels[index1]->id]
-                < metricScores[vertexLabels[index0]->id];
+            printChecklist(
+              tournament,
+              sortedPlayers,
+              *ostream,
+              metricScores,
+              bye);
           }
-        );
-
-        // Update edge weights to include the floater as part of the scoregroup,
-        // as well as accounting for due color.
-        for (const tournament::player_index vertexIndex : fullScoreGroup)
-        {
-          for (
-            decltype(fullScoreGroup)::const_reverse_iterator neighborIterator =
-              fullScoreGroup.rbegin();
-            *neighborIterator != vertexIndex;
-            ++neighborIterator)
-          {
-            matchingComputer.setEdgeWeight(
-              vertexIndex,
-              *neighborIterator,
-              computeEdgeWeight(
-                *vertexLabels[vertexIndex],
-                *vertexLabels[*neighborIterator],
-                forbiddenPairs,
-                true,
-                true));
-          }
+          throw NoValidPairingException(
+            "The non-bye players cannot be simultaneously paired without "
+            "violating the absolute criteria.");
         }
-
-        // Starting with the highest player, find the lowest player that
-        // preserves the matching.
-        for (
-          decltype(fullScoreGroup)::const_iterator vertexIterator
-            = fullScoreGroup.begin();
-          vertexIterator != fullScoreGroup.end();
-          ++vertexIterator)
-        {
-          if (!matchingById[vertexLabels[*vertexIterator]->id])
-          {
-            matching_computer::edge_weight neighborPriority = 1;
-            for (
-              decltype(fullScoreGroup)::const_iterator neighborIterator =
-                std::next(vertexIterator, 1);
-              neighborIterator != fullScoreGroup.end();
-              ++neighborIterator)
-            {
-              if (!matchingById[vertexLabels[*neighborIterator]->id])
-              {
-                matching_computer::edge_weight edgeWeight =
-                  computeEdgeWeight(
-                    *vertexLabels[*vertexIterator],
-                    *vertexLabels[*neighborIterator],
-                    forbiddenPairs,
-                    true,
-                    true);
-                if (edgeWeight)
-                {
-                  matchingComputer.setEdgeWeight(
-                    *vertexIterator,
-                    *neighborIterator,
-                    edgeWeight + neighborPriority++);
-                }
-              }
-            }
-            matchingComputer.computeMatching();
-            matching_computer::vertex_index match =
-              matchingComputer.getMatching()[*vertexIterator];
-            if (match >= *scoreGroupIterator)
-            {
-              floaterIndex = *vertexIterator;
-              isFloater = true;
-            }
-            else
-            {
-              // Finalize the match so the two players will not be reassigned.
-              matchingById[vertexLabels[*vertexIterator]->id] =
-                vertexLabels[match];
-              matchingById[vertexLabels[match]->id] =
-                vertexLabels[*vertexIterator];
-              result.emplace_back(
-                vertexLabels[*vertexIterator]->id,
-                vertexLabels[match]->id,
-                choosePlayerColor(
-                  *vertexLabels[*vertexIterator],
-                  *vertexLabels[match],
-                  tournament,
-                  metricScores));
-
-              finalizePair(*vertexIterator, match, matchingComputer);
-            }
-          }
-        }
-
-        scoreGroupBegin = *scoreGroupIterator;
       }
 
       if (ostream)

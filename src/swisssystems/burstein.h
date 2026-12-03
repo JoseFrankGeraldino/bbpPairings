@@ -1,13 +1,13 @@
 #ifndef BURSTEIN_H
 #define BURSTEIN_H
 
-#include <cstdint>
 #include <list>
 #include <ostream>
 #include <utility>
 
 #include <matching/computer.h>
 #include <tournament/tournament.h>
+#include <utility/dynamicuint.h>
 
 #include "common.h"
 
@@ -16,48 +16,16 @@ namespace swisssystems
 {
   namespace burstein
   {
-    namespace detail
-    {
-      constexpr std::uintmax_t preferenceSize =
-        tournament::maxPlayers - (tournament::maxPlayers & 1u);
-      constexpr std::uintmax_t colorCountSize =
-        tournament::maxPlayers / 2u + 1u;
-      constexpr std::uintmax_t sameScoreGroupSize =
-        tournament::maxPlayers / 2u + 1u;
-
-      constexpr std::uintmax_t sameScoreGroupMultiplierSize =
-        preferenceSize * colorCountSize;
-      constexpr std::uintmax_t compatibleMultiplierSize =
-        sameScoreGroupMultiplierSize * sameScoreGroupSize;
-      static_assert(
-        compatibleMultiplierSize / colorCountSize / sameScoreGroupSize
-          >= preferenceSize,
-        "Overflow");
-    }
-
-    constexpr std::uintmax_t maxEdgeWeight =
-      detail::compatibleMultiplierSize
-        + detail::sameScoreGroupMultiplierSize
-        + detail::preferenceSize
-        + detail::preferenceSize
-        - 1u;
-    static_assert(
-      maxEdgeWeight >= detail::compatibleMultiplierSize,
-      "Overflow");
-
+    /**
+     * The edge weights hold one field per quality criterion and one field per
+     * score level for the criteria on the scores of the floaters
+     * (C.04.4.2 2.3), so their size depends on the tournament. This is the
+     * edge weight type of the Dutch system too (see
+     * matching/templateinstantiation.h).
+     */
     typedef
-      matching::computer_supporting_value<maxEdgeWeight>::type
+      matching::Computer<utility::uinttypes::DynamicUint>
       matching_computer;
-
-    namespace detail
-    {
-      constexpr matching_computer::edge_weight colorMultiplier =
-        preferenceSize;
-      constexpr matching_computer::edge_weight sameScoreGroupMultiplier =
-        sameScoreGroupMultiplierSize;
-      constexpr matching_computer::edge_weight compatibleMultiplier =
-        compatibleMultiplierSize;
-    }
 
     std::list<Pairing> computeMatching(
       tournament::Tournament &&,
