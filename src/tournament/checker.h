@@ -13,7 +13,7 @@ namespace tournament
 {
   namespace checker
   {
-    void check(
+    bool check(
       const tournament::Tournament &,
       swisssystems::SwissSystem,
       std::ostream *,

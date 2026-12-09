@@ -9,7 +9,9 @@ void TEST_FUNCTION(const testing::Context &context)
     + " --dutch "
     + (context.data_folder_path / STRINGIFY(TEST_ID) ".input").string()
     + " -c > "
-    + (context.data_folder_path / output_filename).string());
+    + (context.data_folder_path / output_filename).string()
+    // A check that finds differences exits with 1, which is expected here.
+    + "; [ $? -eq 1 ]");
   testing::assert_file_content_matches(
     context.data_folder_path / output_filename,
     context.data_folder_path / STRINGIFY(TEST_ID) ".output.expected");

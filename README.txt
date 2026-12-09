@@ -216,9 +216,10 @@ categorize the cause of the error. The following codes are used in the following
 situations:
 0: The program completed successfully.
 1: The operation could not be completed because no valid pairing exists for the
-   current round of the tournament. (This is not considered an error when
-   checking a tournament; instead, a message is included in the list of
-   discrepancies.)
+   current round of the tournament. When checking a tournament (-c), 1 means
+   instead that the check found at least one round whose pairings differ from
+   the checker's (see "Checker report"); a round where the checker finds no
+   valid pairing counts as a difference.
 2: The program encountered an unexpected error.
 3: Some part of the request was invalid, for example, a wrongly formatted input
    file.
@@ -229,6 +230,16 @@ situations:
 5: There was an error while attempting to access a file; for example, the input
    file might not exist or might not be readable. (This error code is not
    triggered for checklist files.)
+
+Checker report
+--------------
+With -c, the checker prints one block per round: the line "<file>: Round #n",
+then a line "  Result: consistent" or "  Result: INCONSISTENT. First difference:
+checker W - B, tournament W - B" (pairing numbers, 0 for a bye) naming the
+first row of the table of differences that follows it, and a final line
+"<file>: CONSISTENT|INCONSISTENT, k of n rounds match the checker.". The exit
+code is 0 when every round is consistent, 1 when at least one is not, 3 when
+the file is invalid or has no player, and 5 when it cannot be read.
 
 Time complexity
 ---------------

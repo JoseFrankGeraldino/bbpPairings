@@ -15,11 +15,32 @@ namespace tournament
 {
   namespace checker
   {
+    namespace
+    {
+      /**
+       * Format a pairing as "white - black" with 1-based pairing numbers, "0"
+       * standing for a bye, as in the table of differences.
+       */
+      std::string pairingToString(const swisssystems::Pairing &pairing)
+      {
+        return utility::uintstringconversion::toString(pairing.white + 1u)
+          + " - "
+          + (pairing.black == pairing.white
+              ? std::string("0")
+              : utility::uintstringconversion::toString(pairing.black + 1u));
+      }
+    }
+
     /**
      * Check the pairings of the provided tournament, and write a report to
-     * std::cout.
+     * std::cout. Each round gets a "Result:" line saying consistent or
+     * inconsistent, naming the first pairing that differs, and the report ends
+     * with a summary line.
+     *
+     * @return true if every round of the tournament matches the pairings the
+     *   checker computes.
      */
-    void check(
+    bool check(
       const Tournament &originalTournament,
       const swisssystems::SwissSystem swissSystem,
       std::ostream *checklistStream,
@@ -27,6 +48,7 @@ namespace tournament
     {
       const swisssystems::Info &info = swisssystems::getInfo(swissSystem);
       Tournament tournament = originalTournament;
+      round_index consistentRounds{ };
 
       for (Player &player : tournament.players)
       {
@@ -77,6 +99,7 @@ namespace tournament
         }
 
         std::list<swisssystems::Pairing> correctMatching;
+        bool roundConsistent{ true };
 
         try
         {
@@ -137,8 +160,19 @@ namespace tournament
           // Output the incorrect pairings.
           if (!correctMatching.empty())
           {
+            roundConsistent = false;
             swisssystems::sortResults(providedMatching, tournament);
             swisssystems::sortResults(correctMatching, tournament);
+
+            // The first row of the table below is the first pairing, in board
+            // order, on which the checker and the file disagree.
+            std::cout << "  Result: INCONSISTENT. First difference: checker "
+              << pairingToString(correctMatching.front())
+              << ", tournament "
+              << (providedMatching.empty()
+                    ? std::string("none")
+                    : pairingToString(providedMatching.front()))
+              << std::endl;
 
             std::cout << "  Checker pairings"
               << std::setfill(' ')
@@ -194,12 +228,20 @@ namespace tournament
         }
         catch (const swisssystems::NoValidPairingException &exception)
         {
-          std::cout << "No valid pairing exists for round "
+          roundConsistent = false;
+          std::cout << "  Result: INCONSISTENT. "
+            << "No valid pairing exists for round "
             << utility::uintstringconversion
                 ::toString(tournament.playedRounds + 1u)
             << '.'
             << std::endl
             << std::endl;
+        }
+
+        if (roundConsistent)
+        {
+          ++consistentRounds;
+          std::cout << "  Result: consistent" << std::endl;
         }
 
         // Add the results of the round.
@@ -219,6 +261,20 @@ namespace tournament
             tournament.getPoints(player, match);
         }
       }
+
+      const bool allConsistent =
+        consistentRounds == originalTournament.playedRounds;
+      std::cout << filename
+        << ": "
+        << (allConsistent ? "CONSISTENT" : "INCONSISTENT")
+        << ", "
+        << utility::uintstringconversion::toString(consistentRounds)
+        << " of "
+        << utility::uintstringconversion
+            ::toString(originalTournament.playedRounds)
+        << " rounds match the checker."
+        << std::endl;
+      return allConsistent;
     }
   }
 }

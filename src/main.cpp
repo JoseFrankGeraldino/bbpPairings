@@ -22,6 +22,9 @@
 #include "utility/uintstringconversion.h"
 
 #define NO_VALID_PAIRING 1
+#ifndef OMIT_CHECKER
+#define CHECK_FAILED 1
+#endif
 #define UNEXPECTED_ERROR 2
 #define INVALID_REQUEST 3
 #define LIMIT_EXCEEDED 4
@@ -310,6 +313,13 @@ int main(const int argc, char**const argv)
         << checklistString
         << std::endl
 #endif
+#ifndef OMIT_CHECKER
+        << std::endl
+        << "Exit codes of -c: 0 every round matches the checker, 1 at least one "
+            "round differs, 3 invalid file or no players, 5 file "
+            "unreadable."
+        << std::endl
+#endif
         ;
       return INVALID_REQUEST;
     }
@@ -363,6 +373,17 @@ int main(const int argc, char**const argv)
           return INVALID_REQUEST;
         }
 
+        // A file without a player gives nothing to compare: report it
+        // as an invalid request instead of a vacuous "consistent".
+        if (tournament.players.empty())
+        {
+          std::cerr << "Error checking file "
+            << inputFilename
+            << ": The file has no players to check."
+            << std::endl;
+          return INVALID_REQUEST;
+        }
+
         std::unique_ptr<std::ofstream> checklistStream;
         if (checklist)
         {
@@ -374,9 +395,10 @@ int main(const int argc, char**const argv)
         }
 
         // Check that the pairings are correct.
+        bool consistent{ };
         try
         {
-          tournament::checker::check(
+          consistent = tournament::checker::check(
             tournament,
             swissSystem,
             checklistStream.get(),
@@ -395,6 +417,10 @@ int main(const int argc, char**const argv)
         std::cout << std::endl;
 
         closeChecklist(checklistStream.get(), checklistFilename);
+
+        // A tournament that differs from the checker is reported by the exit
+        // code, so scripts and CI can tell a failed check from a clean one.
+        return consistent ? 0 : CHECK_FAILED;
       }
       catch (const tournament::BuildLimitExceededException &exception)
       {
