@@ -129,6 +129,10 @@ Two more keys describe what the generated file declares:
   TieBreaks=PTS BH SB Write the descriptors as record 202. The engine does not
                       compute tie-breaks: a checker of the standings does. Up to
                       120 characters: letters, digits and / : . _ - , and spaces.
+                      The ranks written in the file stay those of points and
+                      pairing number: a check of the standings against the
+                      declared tie-breaks reports the players whose rank they
+                      change.
 
 Game results follow a rating model: the expected score of the stronger player is
 the normal distribution function of (rating difference * 7 / 2000), a standard
