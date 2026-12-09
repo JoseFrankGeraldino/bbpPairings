@@ -16,6 +16,11 @@ namespace fileformats
   namespace generatorconfiguration
   {
     /**
+     * The longest list of tie-break descriptors a configuration may give.
+     */
+    constexpr std::string::size_type maxTieBreaksLength = 120u;
+
+    /**
      * Read a configuration file and extract the parameters.
      *
      * @throws FileReaderException if the file could not be read.
@@ -154,6 +159,40 @@ namespace fileformats
                     utility::uintstringconversion
                       ::parse<tournament::points>(propertyValue, 1);
                   usePairingAllocatedByeValue = true;
+                }
+                else if (propertyName == "Acceleration")
+                {
+                  // The engine pairs a generated tournament with the Baku
+                  // acceleration method (C.04.7) or without acceleration.
+                  if (propertyValue == "Baku")
+                  {
+                    configuration.tournament.bakuAcceleration = true;
+                  }
+                  else if (propertyValue == "None")
+                  {
+                    configuration.tournament.bakuAcceleration = false;
+                  }
+                  else
+                  {
+                    throw std::invalid_argument("");
+                  }
+                }
+                else if (propertyName == "TieBreaks")
+                {
+                  // The descriptors are only recorded (record 202): a checker
+                  // of the standings knows which ones exist. Keep the line
+                  // short and made of the characters descriptors use.
+                  if (
+                    propertyValue.find_first_not_of(" ") == std::string::npos
+                      || propertyValue.length() > maxTieBreaksLength
+                      || propertyValue.find_first_not_of(
+                           "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+                             "0123456789/:._-, ")
+                          != std::string::npos)
+                  {
+                    throw std::invalid_argument("");
+                  }
+                  configuration.tournament.tieBreaks = propertyValue;
                 }
                 else
                 {

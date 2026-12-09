@@ -708,7 +708,16 @@ namespace fileformats
         }
       }
 
-      void applyBakuAcceleration(tournament::Tournament &tournament)
+      /**
+       * Give the first group of the Baku acceleration method its virtual
+       * points for the rounds up to lastRound (C.04.7 Article 1.4).
+       *
+       * @throws FileFormatException if the point system is not one the method
+       * applies to.
+       */
+      void applyBakuAcceleration(
+        tournament::Tournament &tournament,
+        const tournament::round_index lastRound)
       {
         if (
           tournament.pointsForLoss
@@ -745,7 +754,7 @@ namespace fileformats
           for (
             ;
             roundIndex <= lastFullAccelerationRound
-              && roundIndex <= tournament.playedRounds;
+              && roundIndex <= lastRound;
             ++roundIndex)
           {
             player.accelerations.push_back(tournament.pointsForWin);
@@ -754,7 +763,7 @@ namespace fileformats
           for (
             ;
             roundIndex <= lastAccelerationRound
-              && roundIndex <= tournament.playedRounds;
+              && roundIndex <= lastRound;
             ++roundIndex)
           {
             player.accelerations.push_back(tournament.pointsForDraw);
@@ -1037,6 +1046,21 @@ namespace fileformats
 
         return result;
       }
+    }
+
+    /**
+     * Set the accelerations of a tournament about to be generated to those of
+     * the Baku acceleration method for all its expected rounds, and remember
+     * that, so that the generated file names the method.
+     *
+     * @throws FileFormatException if the point system is not one the method
+     * applies to.
+     */
+    void generateBakuAcceleration(tournament::Tournament &tournament)
+    {
+      applyBakuAcceleration(tournament, tournament.expectedRounds);
+      tournament.defaultAcceleration = false;
+      tournament.bakuAcceleration = true;
     }
 
     /**
@@ -1365,7 +1389,7 @@ namespace fileformats
 
       if (!isAccelerationSpecifiedManually && isBakuAccelerationSpecified)
       {
-        applyBakuAcceleration(result);
+        applyBakuAcceleration(result, result.playedRounds);
       }
       result.defaultAcceleration =
         !isAccelerationSpecifiedManually && !isBakuAccelerationSpecified;
@@ -1454,6 +1478,32 @@ namespace fileformats
       }
       outputStream << '\r';
 
+      if (tournament.bakuAcceleration)
+      {
+        outputStream << "192 ";
+        switch (tournament.swissSystem)
+        {
+#ifndef OMIT_DUTCH
+        case swisssystems::DUTCH:
+          outputStream << "FIDE_DUTCH_2026_BAKU";
+          break;
+#endif
+#ifndef OMIT_BURSTEIN
+        case swisssystems::BURSTEIN:
+          outputStream << "FIDE_BURSTEIN_BAKU";
+          break;
+#endif
+        default:
+          throw LimitExceededException("Unexpected Swiss system.");
+        }
+        outputStream << '\r';
+      }
+
+      if (tournament.tieBreaks.length())
+      {
+        outputStream << "202 " << tournament.tieBreaks << '\r';
+      }
+
       if (
         tournament.pointsForWin != 10u
           || tournament.pointsForDraw != 5u
@@ -1533,7 +1583,7 @@ namespace fileformats
         outputStream << "\r";
       }
 
-      if (!tournament.defaultAcceleration)
+      if (!tournament.defaultAcceleration && !tournament.bakuAcceleration)
       {
         throw LimitExceededException(
           "Outputting accelerations is not currently supported.");

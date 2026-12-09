@@ -118,6 +118,25 @@ PointsForLoss, PointsForForfeitLoss (applies to zero-point byes as well), and
 PointsForPAB. All of these have default values of 0.0, except the last, which by
 default is set equal to PointsForWin.
 
+Two more keys describe what the generated file declares:
+
+  Acceleration=Baku   Pair the tournament with the Baku acceleration method
+                      (C.04.7) and write record 192 (FIDE_DUTCH_2026_BAKU, or
+                      FIDE_BURSTEIN_BAKU with the Burstein system). The point
+                      system must give a win twice the value of a draw and a
+                      loss no points, else the program stops with exit code 3.
+  Acceleration=None   No acceleration (the default).
+  TieBreaks=PTS BH SB Write the descriptors as record 202. The engine does not
+                      compute tie-breaks: a checker of the standings does. Up to
+                      120 characters: letters, digits and / : . _ - , and spaces.
+
+Game results follow a rating model: the expected score of the stronger player is
+the normal distribution function of (rating difference * 7 / 2000), a standard
+deviation of about 286 points, which gives 0.64 at 100, 0.76 at 200, 0.85 at 300
+and 0.92 at 400 points, as close to the FIDE rating table as the table itself
+is to a normal curve. The generator does not read the table. DrawPercentage
+caps the probability of a draw, ForfeitRate the probability of forfeits.
+
 BBP Pairings allows the user to specify a random seed on the command line when
 generating a random tournament. This can simplify data exchange when testing
 and helps simplify reproducibility for bug reports.

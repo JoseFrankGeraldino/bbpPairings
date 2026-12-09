@@ -48,6 +48,15 @@ namespace fileformats
       outputStream.flush();
     }
 
+    /**
+     * Give a tournament about to be generated the accelerations of the Baku
+     * acceleration method.
+     *
+     * @throws FileFormatException if the point system is not one the method
+     * applies to.
+     */
+    void generateBakuAcceleration(tournament::Tournament &);
+
     void writeFile(std::ostream &, const tournament::Tournament &);
     void writeFile(
       std::ostream &,

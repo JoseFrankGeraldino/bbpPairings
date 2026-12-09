@@ -832,6 +832,24 @@ int main(const int argc, char**const argv)
           }
         }
 
+        if (!modelFile && matchesConfiguration.tournament.bakuAcceleration)
+        {
+          try
+          {
+            fileformats::trf
+              ::generateBakuAcceleration(matchesConfiguration.tournament);
+          }
+          catch (const fileformats::FileFormatException &exception)
+          {
+            std::cerr << "Error while processing configuration file "
+              << inputFilename
+              << ": "
+              << exception.what()
+              << std::endl;
+            return INVALID_REQUEST;
+          }
+        }
+
         // Open the output file.
         if (modelFile || configurationFile)
         {

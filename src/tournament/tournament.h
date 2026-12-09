@@ -305,6 +305,16 @@ namespace tournament
     Color initialColor = COLOR_NONE;
     swisssystems::SwissSystem swissSystem = swisssystems::NONE;
     bool defaultAcceleration = true;
+    /**
+     * Whether the accelerations come from the Baku acceleration method, so
+     * that a generated file can name it (record 192).
+     */
+    bool bakuAcceleration = false;
+    /**
+     * The tie-break descriptors a generated file lists (record 202). The
+     * engine does not compute them: a checker of the standings does.
+     */
+    std::string tieBreaks{ };
     std::deque<ForbiddenPairsEntry> forbiddenPairs;
 
     points getPoints(const Player &player, const Match &match) const &
