@@ -11,7 +11,7 @@ void TEST_FUNCTION(const testing::Context &context)
   testing::run(
     context.exe_path.string()
     + " --dutch -g "
-    + (context.data_folder_path / STRINGIFY(TEST_ID) ".input").string()
+    + (context.data_folder_path / STRINGIFY(TEST_ID) ".cfg").string()
     + " -o "
     + output_path.string()
     + " -s 3");

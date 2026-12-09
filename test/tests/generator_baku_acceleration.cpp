@@ -21,7 +21,7 @@ void TEST_FUNCTION(const testing::Context &context)
 {
   const auto exe = context.exe_path.string();
   const auto input =
-    (context.data_folder_path / STRINGIFY(TEST_ID) ".input").string();
+    (context.data_folder_path / STRINGIFY(TEST_ID) ".cfg").string();
   const auto baku =
     context.data_folder_path / (STRINGIFY(TEST_ID) ".baku.output");
   const auto plain =
