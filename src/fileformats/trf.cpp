@@ -247,8 +247,18 @@ namespace fileformats
           {
             throw InvalidLineException();
           }
-          const char resultChar =
+          const char writtenResultChar =
             std::toupper<char>(line[startIndex + 7], std::locale::classic());
+          // TRF06 has no letter codes for byes: a bye is the opponent 0000
+          // and the result of a game. Read 1 as the pairing-allocated bye,
+          // which was the only bye a 2006 file recorded, and 0 as a
+          // zero-point bye. = is already a half-point bye.
+          const char resultChar =
+            opponentString == U"0000" && color == tournament::COLOR_NONE
+              ? writtenResultChar == '1' ? 'U'
+                : writtenResultChar == '0' ? 'Z'
+                : writtenResultChar
+              : writtenResultChar;
           tournament::MatchScore matchScore;
           if (resultChar == 'D' || resultChar == '=' || resultChar == 'H')
           {
